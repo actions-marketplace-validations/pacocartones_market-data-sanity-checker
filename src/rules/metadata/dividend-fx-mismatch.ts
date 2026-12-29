@@ -1,4 +1,4 @@
-import type { Finding } from '../../report/types'
+import { actionForSeverity, type Finding } from '../../report/types'
 import type { Rule } from '../types'
 
 /**
@@ -7,7 +7,7 @@ import type { Rule } from '../types'
  *
  * Documented case: Shell, BP and HSBC pay their dividends in USD while trading
  * in GBX (pence) on the LSE. A consumer that applies the dividend in the price
- * currency mixes scales — overstating yield and total return — so the pair
+ * currency mixes scales, so yield and total return come out wrong, and the pair
  * must be verified and converted explicitly before the dividend is applied.
  */
 export const dividendFxMismatch: Rule = {
@@ -43,7 +43,7 @@ export const dividendFxMismatch: Rule = {
       findings.push({
         rule: 'DIVIDEND_FX_MISMATCH',
         severity: context.config.severity,
-        action: 'flag',
+        action: actionForSeverity(context.config.severity),
         dimension: 'consistency',
         where: { date: dividend.exDate },
         explanation:
@@ -51,7 +51,8 @@ export const dividendFxMismatch: Rule = {
           `${dividendCurrency} but the price series is in ${seriesCurrency}. Some issuers legitimately ` +
           `pay in a different currency than their listing currency — Shell, BP and HSBC pay USD ` +
           `dividends while trading in GBX (pence) on the LSE. A consumer that applies the dividend in ` +
-          `the price currency mixes scales, overstating yield and total return. Verify the pair against ` +
+          `the price currency mixes scales, so yield and total return come out wrong. A sub-unit counts ` +
+          `as another currency: 1 GBP is 100 GBX. Verify the pair against ` +
           `the issuer's announcement and convert explicitly before applying the dividend.`,
         evidence: {
           dividend_currency: dividendCurrency,

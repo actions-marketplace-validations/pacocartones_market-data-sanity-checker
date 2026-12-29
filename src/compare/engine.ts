@@ -1,9 +1,10 @@
 import type { MarketDataSet } from '../schema/market-data'
 import type { Finding, Severity } from '../report/types'
-import { SEVERITY_ORDER } from '../report/types'
-import { ACTION_FOR_SEVERITY } from '../rules/engine'
+import { ACTION_FOR_SEVERITY, SEVERITY_ORDER } from '../report/types'
 import type { CompareConfig, CompareContext, CompareRule } from './types'
 import { compareRegistry } from './registry'
+import { warnUnknownParams, warnUnknownRules } from '../rules/helpers'
+import { UNKNOWN_SYMBOL } from '../report/envelope'
 
 /**
  * The comparison engine: aligns two datasets by date and runs the compare
@@ -74,13 +75,23 @@ function collapseCompare(
   }
 }
 
-export function runCompareRules(a: MarketDataSet, b: MarketDataSet, config: CompareConfig = {}): Finding[] {
+/** A file that names no symbol takes the other side's: a missing name is not a different instrument. */
+export function shareSymbol(a: MarketDataSet, b: MarketDataSet): [MarketDataSet, MarketDataSet] {
+  if (a.symbol === UNKNOWN_SYMBOL) return [{ ...a, symbol: b.symbol }, b]
+  if (b.symbol === UNKNOWN_SYMBOL) return [a, { ...b, symbol: a.symbol }]
+  return [a, b]
+}
+
+export function runCompareRules(left: MarketDataSet, right: MarketDataSet, config: CompareConfig = {}): Finding[] {
+  warnUnknownRules(config.rules, compareRegistry)
+  const [a, b] = shareSymbol(left, right)
   const alignment = buildCompareContext(a, b)
   const findings: Finding[] = []
 
   for (const rule of compareRegistry) {
     const override = config.rules?.[rule.meta.id]
     if (override?.enabled === false) continue
+    warnUnknownParams(rule.meta.id, override?.params, rule.meta.defaultParams)
     const context: CompareContext = {
       config: {
         severity: override?.severity ?? rule.meta.severity,

@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url'
 import { marketDataSetSchema } from '../../src/schema/market-data'
 import type { MarketDataSet } from '../../src/schema/market-data'
 import type { RuleContext } from '../../src/rules/types'
+import { runRules } from '../../src/rules/engine'
 import { divScale100x } from '../../src/rules/corporate/div-scale-100x'
 import { divYieldImpossible } from '../../src/rules/corporate/div-yield-impossible'
 import { divSpecialMisclassified } from '../../src/rules/corporate/div-special-misclassified'
+import { computeSanityScore, summarize } from '../../src/scoring/score'
 
 const scaleCtx: RuleContext = {
   config: { severity: divScale100x.meta.severity, params: { ...divScale100x.meta.defaultParams } },
@@ -61,13 +63,42 @@ describe('DIV_SCALE_100X', () => {
     expect(findings[0]).toMatchObject({
       rule: 'DIV_SCALE_100X',
       severity: 'info',
-      action: 'flag',
+      action: 'review',
       where: { date: '2024-06-10' },
       evidence: { amount: 0.65, prev_close: 1.9 },
     })
     expect(findings[0]!.explanation).toContain('large special dividend')
     expect(findings[0]!.explanation).toContain('ZIM')
     expect(findings[0]!.explanation).not.toContain('×100')
+  })
+
+  it('collapses mixed severities to warning regardless of dividend order', async () => {
+    const data = await loadFixture('hlcl-l-dividend-100x.json')
+    const special = { exDate: '2024-06-06', amount: 0.65, type: 'special' as const }
+    const regular = { exDate: '2024-06-10', amount: 1.78, type: 'regular' as const }
+    const findingFor = (dividends: MarketDataSet['dividends']) =>
+      runRules({ ...data, dividends }).find((finding) => finding.rule === 'DIV_SCALE_100X')
+
+    const infoFirst = findingFor([special, regular])
+    const warningFirst = findingFor([regular, special])
+
+    expect(infoFirst).toMatchObject({
+      severity: 'warning',
+      action: 'flag',
+      where: { date: regular.exDate },
+      occurrences: 2,
+    })
+    expect(warningFirst).toEqual(infoFirst)
+    expect(computeSanityScore([infoFirst!])).toBe(85)
+    expect(summarize([infoFirst!])).toEqual({ critical: 0, warning: 1, info: 0 })
+
+    expect(findingFor([special])).toMatchObject({ severity: 'info', action: 'review', occurrences: 1 })
+    expect(
+      runRules(
+        { ...data, dividends: [special, regular] },
+        { rules: { DIV_SCALE_100X: { severity: 'critical' } } },
+      ).find((finding) => finding.rule === 'DIV_SCALE_100X'),
+    ).toMatchObject({ severity: 'critical', action: 'block', occurrences: 2 })
   })
 
   it('accepts a correctly scaled dividend', async () => {
@@ -142,6 +173,49 @@ describe('DIV_YIELD_IMPOSSIBLE', () => {
     expect(
       divYieldImpossible.check({ symbol: 'X', source: 'test', bars: data.bars }, yieldCtx),
     ).toEqual([])
+  })
+
+  // Four quarterly dividends against a close of 10. Amounts of 0.5 and 0.75
+  // are exact in binary, so the trailing sum — and therefore the yield — is exact.
+  const yieldData = (amount: number, type: 'regular' | 'special'): MarketDataSet => ({
+    symbol: 'X',
+    source: 'test',
+    bars: [bar('2024-12-27', 10), bar('2024-12-30', 10), bar('2024-12-31', 10)],
+    dividends: ['2024-03-15', '2024-06-14', '2024-09-13', '2024-12-13'].map((exDate) => ({
+      exDate,
+      amount,
+      type,
+    })),
+  })
+
+  it('stays silent at exactly the 20% bound (the check is >)', () => {
+    // 4 × 0.5 = 2.0 against a close of 10 is exactly a 20% trailing yield.
+    expect(divYieldImpossible.check(yieldData(0.5, 'regular'), yieldCtx)).toEqual([])
+  })
+
+  it('flags a trailing yield just above the 20% bound', () => {
+    const findings = divYieldImpossible.check(yieldData(0.51, 'regular'), yieldCtx)
+    expect(findings).toHaveLength(1)
+    expect(findings[0]).toMatchObject({
+      rule: 'DIV_YIELD_IMPOSSIBLE',
+      severity: 'warning',
+      where: { date: '2024-12-31' },
+      evidence: { ttm_dividends: 2.04, close: 10, ttm_yield_pct: expect.closeTo(0.204, 10) },
+    })
+  })
+
+  it('accepts a 30% yield under a configured 50% bound', () => {
+    const customCtx: RuleContext = {
+      ...yieldCtx,
+      config: { ...yieldCtx.config, params: { maxAnnualYieldPct: 0.5 } },
+    }
+    // 4 × 0.75 = 3.0 against a close of 10 is exactly a 30% trailing yield.
+    expect(divYieldImpossible.check(yieldData(0.75, 'regular'), customCtx)).toEqual([])
+  })
+
+  it('ignores a 30% total made only of special dividends', () => {
+    // The trailing sum counts 'regular' dividends only; specials are excluded.
+    expect(divYieldImpossible.check(yieldData(0.75, 'special'), yieldCtx)).toEqual([])
   })
 })
 

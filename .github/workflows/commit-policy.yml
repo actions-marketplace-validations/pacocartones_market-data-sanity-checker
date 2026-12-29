@@ -1,26 +1,35 @@
 name: Commit policy
 
-# New commits of a pull request only (base..head), never the history before.
-# Fails on maintainer-identity commits with an AI attribution trailer or footer,
-# or without a GitHub noreply address. Contributors are not checked.
+# New commits of a pull request only (base..head), never the history before. Every rule
+# lives in the shared reusable from pacocartones/.github, called with its defaults plus the
+# second maintainer's identity (extra-identities, maintainer-patterns):
+#  - maintainer-identity commits (by name, login, noreply address, or the tool and agent
+#    identities its maintainer-patterns catch) use exactly a maintainer's name
+#    and noreply email, and carry no AI attribution trailer or footer;
+#  - branches of this repository follow the shared branch-pattern (standards v2).
+#  - a pull request opened by the reusable's maintainer-login (pacocartones) has a
+#    Conventional Commits title.
+# Contributors and fork branches are not checked.
+# The job id `commit-policy` gives the check "commit-policy / Commit policy", the name the
+# shared README documents and the main ruleset requires.
+# Pinning: the full commit SHA of a release tag of pacocartones/.github, with the tag as a
+# comment. All callers use the same SHA (tests/shared-workflows.test.ts). Dependabot proposes a
+# newer tag for all of them in one pull request; the commit of a tag:
+#   git ls-remote --tags https://github.com/pacocartones/.github
 on:
   pull_request:
+    # `edited`: a corrected title is checked again without a new commit.
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: read
 
 jobs:
-  commits:
-    name: commit policy
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check the commits of this pull request
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash scripts/check-commit-policy.sh "$BASE_SHA" "$HEAD_SHA"
+  commit-policy:
+    permissions:
+      contents: read
+    uses: pacocartones/.github/.github/workflows/commit-policy.yml@369819b816d0ad6f497bb1066cd58f4024238133 # v3.0.0
+    with:
+      # Since v3.0.0 the second maintainer's identity, patterns, login and account id are the reusable's defaults.
+      # Every maintainer commit except docs:, chore: and merge commits says why in a body (rule 5).
+      require-body: 'true'

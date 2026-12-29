@@ -1,58 +1,42 @@
 name: Issue assignment
 
-# "/take" in an issue comment assigns the commenter, "/release" unassigns them.
-# Issues labelled both "good first issue" and "data" are not assigned: the first
-# correct pull request wins. Runs on comments only; no code from the repository
-# is checked out.
+# "/take" in an issue comment assigns the commenter, "/release" unassigns them. Every
+# issue is claimed the same way, whatever its type (maintainer decision, 27-11-2026). /take is
+# one of the two ways to claim an issue that the shared standard allows (AGENTS.md).
+# issue_comment always runs the workflow and code of the default branch: the job checks out main
+# only (never a pull request's head), without persisted credentials, installs no dependency and
+# runs scripts/issue-assign.mjs, which reads the comment from the event file, never the shell.
 on:
   issue_comment:
     types: [created]
 
 permissions: {}
 
-concurrency:
-  group: issue-assign-${{ github.event.issue.number }}
-
 jobs:
   assign:
-    if: ${{ !github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' }}
+    # Comments that cannot be a command skip the job, so they never take a place in the queue below.
+    if: ${{ !github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && (contains(github.event.comment.body, '/take') || contains(github.event.comment.body, '/release')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # One run at a time per issue, in order. At job level, so a skipped job never replaces a waiting /take.
+    concurrency:
+      group: issue-assign-${{ github.event.issue.number }}
+      cancel-in-progress: false
     permissions:
+      contents: read
       issues: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - name: Handle /take and /release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
           AUTHOR: ${{ github.event.comment.user.login }}
-          BODY: ${{ github.event.comment.body }}
-          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
-          ASSIGNEES: ${{ toJSON(github.event.issue.assignees.*.login) }}
-        run: |
-          set -u
-          cmd=$(printf '%s\n' "$BODY" | head -n 1 | tr -d '\r' | awk '{print tolower($1)}')
-          say() { gh issue comment "$ISSUE" --repo "$REPO" --body "$1" >/dev/null; }
-          case $cmd in
-            /take)
-              if jq -e 'index("good first issue") and index("data")' <<<"$LABELS" >/dev/null; then
-                say "@$AUTHOR no need to claim this one: open a pull request when it's ready. The first correct, sourced PR is merged."
-              elif jq -e --arg a "$AUTHOR" 'index($a)' <<<"$ASSIGNEES" >/dev/null; then
-                exit 0
-              elif [ "$(jq length <<<"$ASSIGNEES")" -gt 0 ]; then
-                say "@$AUTHOR this issue is already assigned to @$(jq -r '.[0]' <<<"$ASSIGNEES"). Any other issue labelled \`good first issue\` without an assignee is free."
-              else
-                open=$(gh issue list --repo "$REPO" --assignee "$AUTHOR" --state open --json number --jq length)
-                if [ "$open" -ge 2 ]; then
-                  say "@$AUTHOR you already have $open open issues assigned. Finish or /release one of them first."
-                else
-                  gh issue edit "$ISSUE" --repo "$REPO" --add-assignee "$AUTHOR" >/dev/null
-                  say "@$AUTHOR assigned to you. If you can't continue, comment \`/release\`; an assigned issue with no activity for two weeks may be offered to someone else after a ping."
-                fi
-              fi ;;
-            /release)
-              if jq -e --arg a "$AUTHOR" 'index($a)' <<<"$ASSIGNEES" >/dev/null; then
-                gh issue edit "$ISSUE" --repo "$REPO" --remove-assignee "$AUTHOR" >/dev/null
-                say "@$AUTHOR released, thanks for saying so. The issue is free again."
-              fi ;;
-          esac
+        run: node scripts/issue-assign.mjs

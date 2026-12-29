@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -43,7 +43,8 @@ const makeEntry = (overrides: Partial<HistoryEntry> = {}): HistoryEntry => ({
 let dir: string
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'mdsc-history-'))
+  const prefix = await realpath(tmpdir())
+  dir = await mkdtemp(join(prefix, 'mdsc-history-'))
 })
 
 afterEach(async () => {
@@ -115,6 +116,12 @@ describe('appendHistory + readHistory', () => {
 
   it('returns an empty array when the file does not exist', async () => {
     expect(await readHistory(dir, 'NOPE')).toEqual([])
+    expect(await readHistory(join(dir, 'no-such-dir'), 'AAPL')).toEqual([])
+  })
+
+  it('throws when the file exists but cannot be read', async () => {
+    await mkdir(join(dir, 'AAPL.jsonl'))
+    await expect(readHistory(dir, 'AAPL')).rejects.toThrow('EISDIR')
   })
 
   it('skips corrupt lines instead of failing', async () => {
@@ -139,6 +146,27 @@ describe('appendHistory + readHistory', () => {
     const filePath = await appendHistory(dir, makeEntry({ symbol: 'BRK/B' }))
     expect(filePath).toBe(join(dir, 'BRK_B.jsonl'))
     expect(await readHistory(dir, 'BRK/B')).toHaveLength(1)
+  })
+
+  it('refuses a history-file symlink without modifying its target', async () => {
+    const historyDir = join(dir, 'history')
+    const target = join(dir, 'outside.jsonl')
+    await mkdir(historyDir)
+    await writeFile(target, 'unchanged\n', 'utf8')
+    await symlink(target, join(historyDir, 'AAPL.jsonl'), 'file')
+
+    await expect(appendHistory(historyDir, makeEntry())).rejects.toThrow('symbolic links')
+    expect(await readFile(target, 'utf8')).toBe('unchanged\n')
+  })
+
+  it('refuses a symlinked history parent without writing outside it', async () => {
+    const outside = join(dir, 'outside')
+    const linkedParent = join(dir, 'linked-history')
+    await mkdir(outside)
+    await symlink(outside, linkedParent, 'dir')
+
+    await expect(appendHistory(linkedParent, makeEntry())).rejects.toThrow('symbolic links')
+    await expect(access(join(outside, 'AAPL.jsonl'))).rejects.toThrow()
   })
 
   it('exposes the default history directory', () => {
@@ -170,5 +198,38 @@ describe('formatHistory', () => {
 
   it('renders an empty history without crashing', () => {
     expect(formatHistory([])).toBe('no history entries')
+  })
+
+  it('keeps hand-edited control-bearing cells in one terminal-safe row', () => {
+    const output = formatHistory([
+      makeEntry({
+        at: '2026-\u001b[2J\nspoof',
+        rules: ['RULE\u001b]8;;https://evil.example\u0007\nforged\u202e'],
+      }),
+    ])
+
+    expect(output.split('\n')).toHaveLength(3)
+    for (const character of ['\u001b', '\u0007', '\r', '\u202e']) {
+      expect(output).not.toContain(character)
+    }
+    expect(output).toContain('\\n')
+    expect(output).toContain('\\u202E')
+    expect(output).not.toContain('evil.example')
+  })
+
+  it('keeps hand-edited summary cells terminal-safe', () => {
+    const output = formatHistory([
+      makeEntry({
+        summary: {
+          critical: '1\nforged\u202e' as unknown as number,
+          warning: '0\u001b[2J' as unknown as number,
+          info: 0,
+        },
+      }),
+    ])
+
+    expect(output.split('\n')).toHaveLength(3)
+    for (const character of ['\u001b', '\r', '\u202e']) expect(output).not.toContain(character)
+    expect(output).toContain('1\\nforged\\u202E')
   })
 })

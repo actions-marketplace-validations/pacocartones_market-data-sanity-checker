@@ -169,7 +169,35 @@ describe('ZERO_VOLUME_MOVED', () => {
     ).toEqual([])
   })
 
+  it('stays silent on 10 bars or more that never have volume (currencies, indices), not on fewer', () => {
+    const zeroVolume = (n: number) =>
+      Array.from({ length: n }, (_, i) => bar(`2024-01-${String(i + 1).padStart(2, '0')}`, { volume: 0 }))
+    expect(zeroVolumeMoved.check(dataset(zeroVolume(10)), ctx)).toEqual([])
+    expect(zeroVolumeMoved.check(dataset(zeroVolume(9)), ctx)).toHaveLength(9)
+    // One traded bar shows that the feed does carry volume.
+    expect(zeroVolumeMoved.check(dataset([...zeroVolume(10), bar('2024-01-11', { volume: 5 })]), ctx)).toHaveLength(10)
+  })
+
   it('stays silent on degenerate datasets', () => {
     expect(zeroVolumeMoved.check(dataset([]), ctx)).toEqual([])
+  })
+
+  it('stays silent on a zero-volume bar with high == low but open != close (an impossible bar)', () => {
+    // The rule reads only high and low; the open/close contradiction is OHLC_INCONSISTENT's case.
+    expect(
+      zeroVolumeMoved.check(
+        dataset([bar('2024-01-02', { volume: 0, high: 10, low: 10, open: 10, close: 11 })]),
+        ctx,
+      ),
+    ).toEqual([])
+  })
+
+  it('treats volume -0 like volume 0 (-0 === 0 in JavaScript)', () => {
+    const findings = zeroVolumeMoved.check(
+      dataset([bar('2024-01-02', { volume: -0, high: 11, low: 9 })]),
+      ctx,
+    )
+    expect(findings).toHaveLength(1)
+    expect(findings[0]!.evidence).toEqual({ high: 11, low: 9 })
   })
 })

@@ -4,7 +4,7 @@ Every example below is reproducible: the inputs ship in [`tests/fixtures/`](../t
 and [`examples/`](../examples/) (documented in [fixtures.md](fixtures.md)) and the outputs are
 the actual CLI text. No API key needed for any of them.
 
-## Golden path: local files to JSON and HTML
+## Golden path: local files to JSON, Markdown, and HTML
 
 This path stays entirely local: both inputs ship with the repository, and none of the commands
 needs an API key or network access. Start with the clean CSV; a successful gate prints the report
@@ -20,18 +20,38 @@ Then check the anomalous JSON fixture. Its critical finding makes the gate exit 
 mdsc check --file tests/fixtures/mob-st-unadjusted-split.json
 ```
 
-The report is still produced before the gate exits. Redirect JSON output to a file, or ask the CLI
+The report is still produced before the gate exits. Redirect JSON (or Markdown) output to a file, or ask the CLI
 to write the self-contained HTML dashboard directly:
 
 ```bash
 mdsc check --file tests/fixtures/mob-st-unadjusted-split.json --format json > report.json
+mdsc check --file tests/fixtures/mob-st-unadjusted-split.json --format markdown > report.md
 mdsc check --file tests/fixtures/mob-st-unadjusted-split.json --html report.html
 ```
 
-Both commands above intentionally exit `1` because the fixture contains a critical anomaly; that
+All three commands above intentionally exit `1` because the fixture contains a critical anomaly; that
 status means the data gate worked, not that report generation failed. `report.json` is ordinary
-parseable JSON. `report.html` is a non-empty, self-contained file that opens locally without a
+parseable JSON, and `report.md` is standard markdown. `report.html` is a non-empty, self-contained file that opens locally without a
 server.
+
+### Working with Markdown Output
+Markdown output can be generated when running the `mdsc check` and `mdsc compare` commands by including `--format markdown` flag.
+
+Example Command:
+```bash
+mdsc check --file tests/fixtures/berkshire-bad-tick.json --format markdown
+```
+Output:
+```markdown
+## BRK.A (sip-cta) — sanity_score: 45/100
+| Rule | Severity | Date | Explanation |
+|---|---|---|---|
+| PRICE_SPIKE_INTRADAY | critical | 2024-06-03 | Close of 185.15 sits far outside its neighbourhood (median 621000) and reverted to 621000 the next session — the classic signature of a bad tick / feed error (e.g. Berkshire BRK.A on 3-Jun-2024, printed at ＄185.15 by an NYSE glitch, back at \~$621,000 the next day). Block the datum and verify it against a second source before consuming it. |
+| RETURN_SPIKE ×2 | warning | 2024-06-03 | Daily return of -100.0% is a statistical outlier (modified z-score -697.2, threshold 3.5) with no corporate action registered. It may be a real market move or a bad tick — verify against a second source before consuming it. |
+mdsc: gate failed — 1 critical finding(s)
+```
+
+Note that the final line `mdsc: gate failed — 1 critical finding(s)` is stderr output and will not get included when redirecting the markdown output to a file using the `>` operator.
 
 ## 1. The phantom −50% crash (unadjusted split)
 
@@ -154,16 +174,18 @@ mdsc compare --files tests/fixtures/ohlcv-valid.csv,tests/fixtures/mob-st-unadju
 ```
 
 ```
-UNKNOWN — ohlcv-valid.csv vs yahoo — consistency_score: 20/100
+MOB.ST — ohlcv-valid.csv vs yahoo — consistency_score: 55/100
 compared dates: 0 · only in ohlcv-valid.csv: 5 · only in yahoo: 12
-findings: 2 critical · 0 warning · 0 info
+findings: 1 critical · 0 warning · 1 info
   CRITICAL INSUFFICIENT_OVERLAP → block
-           ohlcv-valid.csv and yahoo share no dates at all for UNKNOWN — nothing was compared.
+           ohlcv-valid.csv and yahoo share no dates at all for MOB.ST — nothing was compared.
            A perfect consistency score here would be agreement over zero evidence. ...
-  CRITICAL SYMBOL_MISMATCH → block
-           Left side is UNKNOWN but right side is MOB.ST — these datasets describe different
-           instruments, so every divergence below would be meaningless. ...
+  INFO     CURRENCY_MISMATCH → review
+           yahoo labels MOB.ST in SEK, but ohlcv-valid.csv carries no currency ...
 ```
+
+`ohlcv-valid.csv` names no symbol, so it takes the other file's. Two files that name different symbols
+also get a critical `SYMBOL_MISMATCH`.
 
 ### Truncated series: one source stops early
 
@@ -211,6 +233,97 @@ mdsc check --provider yahoo --symbol TSLA --html report.html
 chart with anomaly markers, score breakdown, and every finding with its evidence and
 references. See the screenshot in the [README](../README.md).
 
+## 7. Check Provider Statuses
+`mdsc providers` checks the status of all the providers configured in `/src/connectors/`. Each provider is a plugin. New providers plug in by implementing the `Connector` contract (`src/connectors/types.ts`) and by being included in the Connector Registry (`src/connectors/index.ts`).
+
+```bash
+mdsc providers
+mdsc providers --format json
+```
+
+```
+  yahoo            ready
+  alpha-vantage    unavailable — requires ALPHA_VANTAGE_API_KEY environment variable (a free key returns the latest 100 daily bars without dividends or splits; with a premium key, also set ALPHA_VANTAGE_PREMIUM=true for full adjusted history)
+```
+
+```json
+[
+  {
+    "name": "yahoo",
+    "available": true,
+    "requires": "nothing (keyless)",
+    "daily_request_limit": null
+  },
+  {
+    "name": "alpha-vantage",
+    "available": false,
+    "requires": "ALPHA_VANTAGE_API_KEY environment variable (a free key returns the latest 100 daily bars without dividends or splits; with a premium key, also set ALPHA_VANTAGE_PREMIUM=true for full adjusted history)",
+    "daily_request_limit": 25
+  }
+]
+```
+
+In the output above, alpha-vantage reports as unavailable (json property `available` as `false`) due to the `ALPHA_VANTAGE_API_KEY` environment variable not being defined.
+
+```bash
+# ALPHA_VANTAGE_API_KEY=API_KEY
+mdsc providers
+mdsc providers --format json
+```
+
+```
+  yahoo            ready
+  alpha-vantage    ready · 25 requests/day
+```
+
+```json
+[
+  {
+    "name": "yahoo",
+    "available": true,
+    "requires": "nothing (keyless)",
+    "daily_request_limit": null
+  },
+  {
+    "name": "alpha-vantage",
+    "available": true,
+    "requires": "ALPHA_VANTAGE_API_KEY environment variable (a free key returns the latest 100 daily bars without dividends or splits; with a premium key, also set ALPHA_VANTAGE_PREMIUM=true for full adjusted history)",
+    "daily_request_limit": 25
+  }
+]
+```
+
+For alpha-vantage, the requests/day (json `daily_request_limit` property) is also updatable using the `ALPHA_VANTAGE_DAILY_LIMIT` environment variable. In the output above, the requests/day reports as the default value `25`.
+
+```bash
+# ALPHA_VANTAGE_API_KEY=API_KEY
+# ALPHA_VANTAGE_DAILY_LIMIT=100
+mdsc providers
+mdsc providers --format json
+```
+
+```
+  yahoo            ready
+  alpha-vantage    ready · 100 requests/day
+```
+
+```json
+[
+  {
+    "name": "yahoo",
+    "available": true,
+    "requires": "nothing (keyless)",
+    "daily_request_limit": null
+  },
+  {
+    "name": "alpha-vantage",
+    "available": true,
+    "requires": "ALPHA_VANTAGE_API_KEY environment variable (a free key returns the latest 100 daily bars without dividends or splits; with a premium key, also set ALPHA_VANTAGE_PREMIUM=true for full adjusted history)",
+    "daily_request_limit": 100
+  }
+]
+```
+
 ## Run it in GitHub Actions
 
 The same data gate can run on every push and pull request. This example keeps the JSON report as a downloadable artifact even when the gate fails:
@@ -232,7 +345,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - name: Check market data
@@ -252,6 +365,7 @@ jobs:
 
 `--fail-on critical` makes critical findings fail the data gate, while `--min-score 80` also fails it when the overall score is below 80. Exit code `1` means the data gate rejected the input; exit code `2` means the command could not perform the check. The `always()` condition lets the artifact upload run after exit code `1`, so the report is available for inspection.
 
+### HTML Variation
 If you prefer a self-contained visual report, replace the JSON redirection and artifact path with:
 
 ```bash
@@ -264,13 +378,23 @@ npx --yes market-data-sanity-checker check \
 
 For the HTML variant, change the artifact step's `path:` to `report.html`.
 
+### Markdown Variation
+Similarly if you prefer Markdown format, replace the JSON redirection and artifact path with:
+```bash
+npx --yes market-data-sanity-checker check \
+	--file data/prices.csv \
+	--fail-on critical \
+	--min-score 80 \
+	--format markdown > report.md
+```
+For the Markdown variant, change the artifact step's `path:` to `report.md`.
+
+### Local Smoke Test
 For a local smoke test, use the shipped anomalous fixture; it intentionally exits `1` while still producing a report:
 
 ```bash
 pnpm exec mdsc check --file tests/fixtures/mob-st-unadjusted-split.json --fail-on critical --min-score 80 --format json > report.json
 ```
-
-The command should report the `SPLIT_NOT_ADJUSTED` finding and create parseable `report.json` before returning the failing gate status.
 
 This smoke test prints `SPLIT_NOT_ADJUSTED`, scores 60/100, exits `1`, and leaves a parseable
 `report.json` for inspection.

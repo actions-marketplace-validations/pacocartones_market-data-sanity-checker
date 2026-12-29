@@ -1,17 +1,25 @@
-import type { Finding } from '../../report/types'
+import { actionForSeverity, type Finding } from '../../report/types'
 import type { Split } from '../../schema/market-data'
 import type { CompareRule } from '../types'
-
-const MS_PER_DAY = 24 * 60 * 60 * 1000
-
-/** Absolute distance between two ex-dates, in calendar days. */
-function daysApart(x: string, y: string): number {
-  return Math.abs(Date.parse(x) - Date.parse(y)) / MS_PER_DAY
-}
+import { outsideCommonSpan } from '../common-span'
+import { compareNumbers, compareText, matchCorporateActions } from '../match-corporate-actions'
 
 /** Split ratio as a single number: 2 for a 2:1 split, 0.5 for a 1:2 reverse split. */
 function ratioOf(split: Split): number {
   return split.numerator / split.denominator
+}
+
+/** The value of a split for the matching: its ratio, so 4:2 and 2:1 are equal. */
+function compareSplitRatios(x: Split, y: Split): number {
+  return compareNumbers(ratioOf(x), ratioOf(y))
+}
+
+/** Order of splits on one date for the matching: ratio first, then the other fields. */
+function compareSplits(x: Split, y: Split): number {
+  return compareSplitRatios(x, y) ||
+    compareText(x.exDate, y.exDate) ||
+    compareNumbers(x.numerator, y.numerator) ||
+    compareNumbers(x.denominator, y.denominator)
 }
 
 /**
@@ -23,7 +31,10 @@ function ratioOf(split: Split): number {
  * crash — the phantom move SPLIT_NOT_ADJUSTED hunts in single-source data
  * (see yfinance discussion #2183 for real cases of feeds missing splits).
  * A mismatched ratio is subtler but just as corrupting for back-adjusted
- * series. Each mismatch is reported per ex-date with both ratios.
+ * series. Each mismatch is reported per ex-date with both ratios. Splits are
+ * matched one-to-one: the same date first, otherwise the nearest unmatched
+ * split in the window (see ../match-corporate-actions.ts). A split only one
+ * source has is reported only within the days both cover (see ../common-span.ts).
  */
 export const splitMismatch: CompareRule = {
   meta: {
@@ -47,20 +58,23 @@ export const splitMismatch: CompareRule = {
     }
     const splitsA = a.splits ?? []
     const splitsB = b.splits ?? []
-
-    const matchIn = (split: Split, candidates: readonly Split[]): Split | undefined =>
-      candidates.find((candidate) => daysApart(split.exDate, candidate.exDate) <= matchWindowDays)
+    const { matchOfA, matchOfB } = matchCorporateActions(splitsA, splitsB, matchWindowDays, compareSplits, compareSplitRatios)
+    const outside = outsideCommonSpan(context)
 
     const findings: Finding[] = []
 
-    for (const split of splitsA) {
+    // Each matched pair is compared once, here: the matching is one-to-one and
+    // the same whichever side is a, so the loop over b only reports absences.
+    for (const [indexA, split] of splitsA.entries()) {
       const ratioA = ratioOf(split)
-      const match = matchIn(split, splitsB)
+      const matchIndex = matchOfA[indexA]!
+      const match = matchIndex >= 0 ? splitsB[matchIndex] : undefined
       if (!match) {
+        if (outside(split.exDate)) continue
         findings.push({
           rule: 'SPLIT_MISMATCH',
           severity: context.config.severity,
-          action: 'flag',
+          action: actionForSeverity(context.config.severity),
           dimension: 'consistency',
           where: { date: split.exDate },
           explanation:
@@ -84,7 +98,7 @@ export const splitMismatch: CompareRule = {
         findings.push({
           rule: 'SPLIT_MISMATCH',
           severity: context.config.severity,
-          action: 'flag',
+          action: actionForSeverity(context.config.severity),
           dimension: 'consistency',
           where: { date: split.exDate },
           explanation:
@@ -95,6 +109,8 @@ export const splitMismatch: CompareRule = {
           evidence: {
             reason: 'ratio_differs',
             exDate: split.exDate,
+            // The b side's ex-date, only when its text differs (the window allows a few days).
+            ...(match.exDate === split.exDate ? {} : { exDate_b: match.exDate }),
             ratio_a: Number(ratioA.toFixed(4)),
             ratio_b: Number(ratioB.toFixed(4)),
           },
@@ -102,12 +118,12 @@ export const splitMismatch: CompareRule = {
       }
     }
 
-    for (const split of splitsB) {
-      if (matchIn(split, splitsA)) continue
+    for (const [indexB, split] of splitsB.entries()) {
+      if (matchOfB[indexB]! >= 0 || outside(split.exDate)) continue
       findings.push({
         rule: 'SPLIT_MISMATCH',
         severity: context.config.severity,
-        action: 'flag',
+        action: actionForSeverity(context.config.severity),
         dimension: 'consistency',
         where: { date: split.exDate },
         explanation:

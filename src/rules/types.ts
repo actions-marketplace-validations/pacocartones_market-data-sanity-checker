@@ -33,14 +33,14 @@ export interface RuleMeta {
 
 /** Statistics computed once per dataset by the engine and shared with all rules. */
 export interface DataProfile {
-  /** Simple returns between consecutive closes, as given (never re-sorted). Length = bars − 1. */
+  /** Simple returns between consecutive closes, in the order of the bars given; the engine gives them by date. */
   returns: number[]
   medianReturn: number
   /** Median absolute deviation of returns. */
   madReturn: number
 }
 
-export interface ResolvedRuleConfig {
+interface ResolvedRuleConfig {
   severity: Severity
   params: Record<string, number>
 }
@@ -54,12 +54,15 @@ export interface Rule {
   meta: RuleMeta
   /**
    * Returns one finding per occurrence. The engine collapses them into a
-   * single report entry with `occurrences` — rules should NOT self-collapse.
+   * single report entry with `occurrences`. The engine may use a private,
+   * exact summary for a rule with pairwise output; direct check calls retain
+   * this one-finding-per-occurrence contract.
    *
-   * Findings normally carry `context.config.severity`. A rule MAY deliberately
-   * emit a lower severity for a lighter sub-case (e.g. CURRENCY_SUSPECT
-   * degrades "currency absent" to info): the engine preserves that choice
-   * unless the user overrides the rule's severity in the config.
+   * Findings normally carry `context.config.severity`, but a rule may lower or
+   * raise the severity of an individual case. Without a user override, the
+   * engine reports the highest-severity occurrence, retaining the first among
+   * ties and its matching location and evidence. An explicit severity override
+   * forces the final severity and retains the first occurrence as representative.
    */
   check(data: MarketDataSet, context: RuleContext): Finding[]
 }

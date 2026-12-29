@@ -31,8 +31,13 @@ import { symbolMappingSuspect } from './metadata/symbol-mapping-suspect'
 import { dividendFxMismatch } from './metadata/dividend-fx-mismatch'
 
 /**
- * The rule corpus. Phase 1: price/OHLCV (12). Phase 2: corporate actions,
- * fundamentals and metadata (13). Phase 3 adds multi-source comparison.
+ * The single-source rule corpus: price/OHLCV, corporate actions, fundamentals and
+ * metadata. Multi-source comparison rules live in src/compare/registry.ts.
+ *
+ * Changing in 2.0 (announced in 1.x, see docs/proposals/v2.0.md, Decisions): this array
+ * becomes read-only, typed `readonly` and frozen, so code that mutates it (pushing, removing or
+ * replacing entries, or assigning to it) stops working. Nothing changes in 1.x. Rule ids must also match the v1 report schema's rule-id pattern
+ * (`RULE_ID_PATTERN` in src/report/schema.ts, SCREAMING_SNAKE_CASE) from 2.0.
  */
 export const registry: Rule[] = [
   // price

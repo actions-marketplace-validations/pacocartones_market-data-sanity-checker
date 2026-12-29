@@ -1,0 +1,18 @@
+name: PR description
+
+# Fails while a maintainer's pull request description carries an AI footer (the shared pr-description check).
+# edited: a changed description is checked again; synchronize: a check belongs to the head commit, so a new head needs its own run.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  # The job id is part of the check name "pr-description / PR description".
+  pr-description:
+    permissions:
+      pull-requests: read
+    # Pinned to the commit of a release tag of pacocartones/.github; Dependabot moves it with the other callers.
+    uses: pacocartones/.github/.github/workflows/pr-description.yml@369819b816d0ad6f497bb1066cd58f4024238133 # v3.0.0
+    # No inputs: since v3.0.0 the second maintainer's login is the reusable's default extra-logins.

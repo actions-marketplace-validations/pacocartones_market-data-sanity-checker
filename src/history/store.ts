@@ -7,9 +7,11 @@
  * hand-edited history file must never break the command, corrupt lines are
  * skipped instead.
  */
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SanityReport } from '../report/types'
+import { escapeTerminalText } from '../report/terminal'
+import { appendFileSecurely } from '../filesystem/secure-output'
 
 /** One recorded check — a compact, self-contained snapshot of a SanityReport. */
 export interface HistoryEntry {
@@ -52,15 +54,14 @@ export function historyEntryFromReport(report: SanityReport): HistoryEntry {
  * directory recursively. Returns the path of the history file.
  */
 export async function appendHistory(dir: string, entry: HistoryEntry): Promise<string> {
-  await mkdir(dir, { recursive: true })
   const filePath = join(dir, historyFileName(entry.symbol))
-  await appendFile(filePath, JSON.stringify(entry) + '\n', 'utf8')
+  await appendFileSecurely(filePath, JSON.stringify(entry) + '\n')
   return filePath
 }
 
 /**
- * Reads the history of a symbol, most recent first. A missing file yields [];
- * corrupt lines (invalid JSON or missing the minimal fields) are skipped.
+ * Reads the history of a symbol, most recent first. A missing file yields [],
+ * any other read error is thrown; corrupt lines (invalid JSON or missing the minimal fields) are skipped.
  */
 export async function readHistory(
   dir: string,
@@ -70,8 +71,9 @@ export async function readHistory(
   let content: string
   try {
     content = await readFile(join(dir, historyFileName(symbol)), 'utf8')
-  } catch {
-    return [] // missing file (or unreadable dir): no history yet
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'ENOENT') return [] // no history yet
+    throw error
   }
   const entries: HistoryEntry[] = []
   for (const line of content.split('\n')) {
@@ -97,13 +99,14 @@ export function formatHistory(entries: readonly HistoryEntry[]): string {
   if (entries.length === 0) return 'no history entries'
 
   const header = ['DATE', 'SCORE', 'C', 'W', 'I', 'RULES']
+  const terminalCell = (value: unknown): string => escapeTerminalText(String(value))
   const rows = entries.map((entry) => [
-    formatDate(entry.at),
-    String(entry.sanity_score),
-    String(entry.summary.critical),
-    String(entry.summary.warning),
-    String(entry.summary.info),
-    entry.rules.join(','),
+    terminalCell(formatDate(entry.at)),
+    terminalCell(entry.sanity_score),
+    terminalCell(entry.summary.critical),
+    terminalCell(entry.summary.warning),
+    terminalCell(entry.summary.info),
+    terminalCell(entry.rules.join(',')),
   ])
 
   const widths = header.map((title, column) =>

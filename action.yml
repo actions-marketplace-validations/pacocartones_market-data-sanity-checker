@@ -18,11 +18,15 @@ inputs:
     required: false
     default: ""
   symbol:
-    description: Symbol override for the file (optional)
+    description: Symbol for a file that has none, such as a CSV (optional; a JSON dataset's own symbol wins)
     required: false
     default: ""
   source:
-    description: Data source name recorded as provenance (optional)
+    description: Data source name recorded as provenance (optional; a JSON dataset's own source wins)
+    required: false
+    default: ""
+  currency:
+    description: "Trading currency of the file, ISO 4217 three uppercase letters (e.g. USD, GBX for pence), for a file that has none, such as a CSV (optional; a JSON dataset's own currency wins, and the step's log says so when they differ). Needs a package version that has --currency (the one released with this input, or later) when the version input pins an older one."
     required: false
     default: ""
   html:
@@ -60,7 +64,7 @@ runs:
   steps:
     - name: Set up Node.js
       if: inputs.setup-node == 'true'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: "22"
     - name: Check market data
@@ -72,6 +76,7 @@ runs:
         MDSC_MIN_SCORE: ${{ inputs.min-score }}
         MDSC_SYMBOL: ${{ inputs.symbol }}
         MDSC_SOURCE: ${{ inputs.source }}
+        MDSC_CURRENCY: ${{ inputs.currency }}
         MDSC_HTML: ${{ inputs.html }}
         MDSC_VERSION: ${{ inputs.version }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh"

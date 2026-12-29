@@ -1,7 +1,6 @@
-import type { Finding } from '../../report/types'
+import { actionForSeverity, type Finding } from '../../report/types'
+import { DAY_MS } from '../helpers'
 import type { Rule } from '../types'
-
-const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
  * DIV_DUPLICATED — the same dividend recorded twice within a few days.
@@ -54,7 +53,7 @@ export const divDuplicated: Rule = {
         findings.push({
           rule: 'DIV_DUPLICATED',
           severity: context.config.severity,
-          action: 'flag',
+          action: actionForSeverity(context.config.severity),
           dimension: 'uniqueness',
           where: { date: b.exDate },
           explanation:

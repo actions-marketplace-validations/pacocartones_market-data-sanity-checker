@@ -1,12 +1,13 @@
 import type { Bar, Dividend } from '../schema/market-data'
+import { DAY_MS } from './helpers'
 
 /**
  * Time-series helpers shared by corporate-action rules.
  *
  * Chronology discipline: rules that reason about dates work on a SORTED COPY
  * of the bars (flag, don't delete — the input is never mutated). Whether the
- * original series was ordered is TS_UNORDERED's verdict, not ours; each rule
- * defends its own assumptions.
+ * original series was ordered is TS_UNORDERED's verdict, not ours. The engine
+ * already passes such a copy; these rules sort again for direct `check` calls.
  */
 
 /**
@@ -67,7 +68,7 @@ export function trailingDividends(
 ): number {
   const reference = Date.parse(referenceIso)
   if (Number.isNaN(reference)) return 0
-  const windowStart = reference - days * 24 * 60 * 60 * 1000
+  const windowStart = reference - days * DAY_MS
   return dividends
     .filter((dividend) => {
       const exDate = Date.parse(dividend.exDate)

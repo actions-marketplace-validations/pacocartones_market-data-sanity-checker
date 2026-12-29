@@ -1,4 +1,4 @@
-import type { Finding } from '../../report/types'
+import { actionForSeverity, type Finding } from '../../report/types'
 import type { Bar } from '../../schema/market-data'
 import type { Rule } from '../types'
 
@@ -96,8 +96,6 @@ export const barOnWeekend: Rule = {
     const findings: Finding[] = []
 
     for (const bar of data.bars) {
-      if (hasNonMidnightTime(bar.timestamp)) continue
-
       const parsed = Date.parse(bar.timestamp)
       if (Number.isNaN(parsed)) continue
 
@@ -114,7 +112,7 @@ export const barOnWeekend: Rule = {
       findings.push({
         rule: 'BAR_ON_WEEKEND',
         severity: context.config.severity,
-        action: 'review',
+        action: actionForSeverity(context.config.severity),
         dimension: 'validity',
         where: { date: bar.timestamp },
         explanation:

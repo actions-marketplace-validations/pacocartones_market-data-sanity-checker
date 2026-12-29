@@ -1,10 +1,8 @@
-import type { Finding } from '../../report/types'
+import { actionForSeverity, type Finding } from '../../report/types'
+import { MIN_RECOGNISABLE_RATIO } from '../helpers'
 import { barIndexOnOrBefore, sortedBars } from '../series'
 import { median } from '../stats'
 import type { Rule } from '../types'
-
-/** How many pre-ex-date bars are sampled when judging the vendor's adjustment. */
-const MAX_FACTOR_BARS = 5
 
 /**
  * DIV_NOT_ADJUSTED — a dividend is registered, but the prices before the
@@ -28,6 +26,10 @@ const MAX_FACTOR_BARS = 5
  * the series; a dividend left unadjusted but followed by a later, properly
  * adjusted event is masked by that later factor and passes undetected. The
  * rule detects total non-adjustment only, not per-dividend gaps.
+ *
+ * A dividend only lowers the factor. With a reverse split registered, one well
+ * above 1 comes from that split on raw prices (×10 for a 1:10), which hides the
+ * dividend: nothing to judge. A smaller product (4:5 and 5%) is still misread.
  */
 export const divNotAdjusted: Rule = {
   meta: {
@@ -43,6 +45,8 @@ export const divNotAdjusted: Rule = {
       underAdjustmentRatio: 0.5,
       /** Minimum number of factored bars before the ex-date required to judge. */
       minBarsBefore: 3,
+      /** How many pre-ex-date bars are sampled when judging the vendor's adjustment. */
+      maxFactorBars: 5,
     },
     references: ['https://ranaroussi.github.io/yfinance/advanced/price_repair.html'],
   },
@@ -53,8 +57,11 @@ export const divNotAdjusted: Rule = {
       underAdjustmentRatio: number
       minBarsBefore: number
     }
+    // Added in 1.9: direct callers may still pass a params object without it.
+    const maxFactorBars = context.config.params.maxFactorBars ?? divNotAdjusted.meta.defaultParams.maxFactorBars!
     const findings: Finding[] = []
     const dividends = data.dividends ?? []
+    const hasReverseSplit = (data.splits ?? []).some(({ numerator, denominator }) => numerator < denominator)
     const sorted = sortedBars(data.bars)
 
     // Without per-bar adjustment factors there is nothing to audit.
@@ -72,13 +79,14 @@ export const divNotAdjusted: Rule = {
       if (expectedAdjustment < minAdjustmentPct) continue
 
       const factorsBefore: number[] = []
-      for (let j = index - 1; j >= 0 && factorsBefore.length < MAX_FACTOR_BARS; j -= 1) {
+      for (let j = index - 1; j >= 0 && factorsBefore.length < maxFactorBars; j -= 1) {
         const factor = sorted[j]!.adjustmentFactor
         if (factor !== undefined && Number.isFinite(factor)) factorsBefore.push(factor)
       }
       if (factorsBefore.length < minBarsBefore) continue
 
       const medianFactor = median(factorsBefore)
+      if (hasReverseSplit && medianFactor >= MIN_RECOGNISABLE_RATIO) continue
       const observedAdjustment = 1 - medianFactor
       // Properly adjusted: observed ≈ expected. Fire only when clearly under-adjusted.
       if (observedAdjustment >= underAdjustmentRatio * expectedAdjustment) continue
@@ -86,7 +94,7 @@ export const divNotAdjusted: Rule = {
       findings.push({
         rule: 'DIV_NOT_ADJUSTED',
         severity: context.config.severity,
-        action: 'flag',
+        action: actionForSeverity(context.config.severity),
         dimension: 'consistency',
         where: { date: dividend.exDate },
         explanation:

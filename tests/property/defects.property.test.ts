@@ -16,8 +16,8 @@ import { check } from './support/config'
  * Each injector's comment cites the rule semantics it relies on (verified in
  * src/rules/**).
  *
- * To cover another rule: add one entry to DEFECTS (see CONTRIBUTING.md,
- * "Property tests").
+ * To cover another rule: add one entry to DEFECTS (see docs/property-tests.md,
+ * "Adding a property for a rule").
  */
 
 interface Injection {
@@ -199,14 +199,26 @@ const DEFECTS: Defect[] = [
     },
   },
   {
-    // PRICE_SPIKE_INTRADAY: an isolated close >= 10 % off a quiet neighbourhood that reverts the next session.
+    // PRICE_SPIKE_INTRADAY: an isolated close >= 50 % off a quiet neighbourhood that reverts the next session
+    // (grossDeviationPct; the quiet next close is well within reversalTolerancePct) -> critical, the default.
     rule: 'PRICE_SPIKE_INTRADAY',
-    label: 'single-bar close spike that reverts',
+    label: 'gross single-bar close spike that reverts',
     inject(clean, { a, b }) {
       const quiet = quietSeries(clean)
       const i = pickInt(a, 1, quiet.bars.length - 2)
-      const close = quiet.bars[i]!.close * lerp(b, 1.3, 1.9)
-      return { data: replaceBar(quiet, i, { close, high: close }), date: ts(quiet, i) }
+      const close = quiet.bars[i]!.close * lerp(b, 1.55, 1.9)
+      return { data: replaceBar(quiet, i, { close, high: close }), date: ts(quiet, i), severity: 'critical' }
+    },
+  },
+  {
+    // PRICE_SPIKE_INTRADAY: the same shape 15..45 % off the median is below grossDeviationPct -> warning.
+    rule: 'PRICE_SPIKE_INTRADAY',
+    label: 'moderate single-bar close spike that reverts',
+    inject(clean, { a, b }) {
+      const quiet = quietSeries(clean)
+      const i = pickInt(a, 1, quiet.bars.length - 2)
+      const close = quiet.bars[i]!.close * lerp(b, 1.15, 1.45)
+      return { data: replaceBar(quiet, i, { close, high: close }), date: ts(quiet, i), severity: 'warning' }
     },
   },
   {
@@ -345,19 +357,28 @@ describe('(f) injecting a known defect makes the matching rule fire', () => {
 })
 
 describe('(f) controls: removing the defect removes the finding', () => {
-  // WHY: SPLIT_NOT_ADJUSTED fires only when NO split is registered near the jump
-  // (splitWindowDays = 3). Registering the split that explains the jump must
-  // silence it, and RETURN_SPIKE must defer to it for split-shaped moves.
-  it('a registered split at the jump date explains it away', () => {
+  // WHY: registering a split does not adjust the prices. A jump of its size is
+  // explained only when adjustmentFactor carries the split; without a factor it
+  // may be a raw series (warning), and a factor that ignores it is critical.
+  // RETURN_SPIKE must defer to SPLIT_NOT_ADJUSTED in the three cases.
+  it('a registered split explains the jump only when the factor carries it', () => {
     check(
       fc.property(injectionArbitrary, ({ clean, draw }) => {
         const ratio = [2, 3, 4, 5, 10][pickInt(draw.b, 0, 4)]!
         const i = pickInt(draw.a, 1, clean.bars.length - 1)
         const jumped = shiftLevelFrom(clean, i, 1 / ratio)
         const split = { exDate: ts(clean, i), numerator: ratio, denominator: 1 }
-        const rules = runRules({ ...jumped, splits: [split] }).map((finding) => finding.rule)
-        expect(rules).not.toContain('SPLIT_NOT_ADJUSTED')
-        expect(rules).not.toContain('RETURN_SPIKE')
+        const severityWith = (factorBefore?: number) => {
+          const bars = jumped.bars.map((bar, j) =>
+            factorBefore === undefined ? bar : { ...bar, adjustmentFactor: j < i ? factorBefore : 1 },
+          )
+          const findings = runRules({ ...jumped, bars, splits: [split] })
+          expect(findings.map((finding) => finding.rule)).not.toContain('RETURN_SPIKE')
+          return findings.find((finding) => finding.rule === 'SPLIT_NOT_ADJUSTED')?.severity
+        }
+        expect(severityWith(1 / ratio)).toBeUndefined()
+        expect(severityWith()).toBe('warning')
+        expect(severityWith(1)).toBe('critical')
       }),
     )
   })

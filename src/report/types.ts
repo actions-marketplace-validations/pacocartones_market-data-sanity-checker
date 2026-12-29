@@ -23,6 +23,23 @@ export type QualityDimension =
  */
 export const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warning: 1, info: 2 }
 
+/**
+ * Severity → recommended action. Fixed mapping: the action is the severity's
+ * consequence. Both engines set every reported finding's action from it, and
+ * rules use {@link actionForSeverity} so a direct `rule.check()` call returns
+ * the same pair the engine would report.
+ */
+export const ACTION_FOR_SEVERITY: Record<Severity, RecommendedAction> = {
+  critical: 'block',
+  warning: 'flag',
+  info: 'review',
+}
+
+/** The recommended action for a severity (see {@link ACTION_FOR_SEVERITY}). */
+export function actionForSeverity(severity: Severity): RecommendedAction {
+  return ACTION_FOR_SEVERITY[severity]
+}
+
 export interface Finding {
   /** Stable rule identifier, e.g. SPLIT_NOT_ADJUSTED. */
   rule: string
@@ -38,6 +55,21 @@ export interface Finding {
   references?: string[]
   /** How many times this rule fired; a rule reports once per dataset. */
   occurrences?: number
+}
+
+/**
+ * A finding as the engines put it in a report: {@link Finding} with `references` and
+ * `occurrences` always present. Both rule engines set them on every finding, and so does the
+ * CLI's `SCHEMA_INVALID` finding (`occurrences` is the number of structural issues, 1 for one).
+ *
+ * Added in 1.10 so code can adopt it early; no public type uses it yet. In 2.0, `SanityReport.findings`
+ * and `ComparisonReport.findings` become `ReportedFinding[]` (code that builds reports by hand
+ * then adds the two fields), while `rule.check()` keeps returning `Finding`, so custom rules
+ * need no change (docs/proposals/v2.0.md, C4).
+ */
+export interface ReportedFinding extends Finding {
+  references: string[]
+  occurrences: number
 }
 
 export interface SanityReport {

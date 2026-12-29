@@ -1,12 +1,13 @@
 name: Bug report
 description: Report wrong behavior of the CLI or the library (crashes, false positives, wrong scores)
 title: "[bug] "
-labels: [bug]
+type: Bug
 body:
   - type: markdown
     attributes:
       value: |
         Thanks for reporting. The more precisely you fill this in, the faster we can reproduce it.
+        A wrong rule reference or incident fact uses the data correction form instead. Security problems go through the Security tab, never here.
   - type: textarea
     id: description
     attributes:

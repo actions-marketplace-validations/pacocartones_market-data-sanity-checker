@@ -1,4 +1,4 @@
-import type { Finding } from '../../report/types'
+import { actionForSeverity, type Finding } from '../../report/types'
 import { median } from '../../rules/stats'
 import type { CompareRule } from '../types'
 
@@ -38,7 +38,10 @@ export const volumeDivergence: CompareRule = {
     const ratios = context.shared
       .map(({ date, a: barA, b: barB }) => {
         if (barA.volume === undefined || barB.volume === undefined) return undefined
-        if (!(barA.volume > 0) || !(barB.volume > 0)) return undefined
+        // Finite and positive on both sides: an infinite volume would make the ratio Infinity or NaN.
+        if (!(Number.isFinite(barA.volume) && barA.volume > 0) || !(Number.isFinite(barB.volume) && barB.volume > 0)) {
+          return undefined
+        }
         return { date, ratio: Math.max(barA.volume, barB.volume) / Math.min(barA.volume, barB.volume) }
       })
       .filter((entry): entry is { date: string; ratio: number } => entry !== undefined)
@@ -52,7 +55,7 @@ export const volumeDivergence: CompareRule = {
     const finding: Finding = {
       rule: 'VOLUME_DIVERGENCE',
       severity: context.config.severity,
-      action: 'review',
+      action: actionForSeverity(context.config.severity),
       dimension: 'consistency',
       where: { date: worst.date },
       explanation:

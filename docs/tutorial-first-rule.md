@@ -6,13 +6,13 @@ The contract every rule must meet is in [CONTRIBUTING.md](../CONTRIBUTING.md#the
 
 ## 0. Before you write code: find the case
 
-Every rule starts from a real defect that someone documented, or from the literature behind a threshold. **No real-world case, no rule.**
+Every rule starts from a real defect that someone documented, or from the literature behind a threshold. **No documented incident or literature, no rule** ([the rule contract](../CONTRIBUTING.md#the-rule-contract)).
 
 - Good sources are a GitHub issue in a data library with sample rows, a vendor's own changelog or status page, a regulator or exchange notice, a reputable news report, or a paper.
 - `VOLUME_NEGATIVE` cites the tick-data cleaning rules in Barndorff-Nielsen et al. (2009): trade volume is a count, so a negative or non-finite value can only be a feed error.
 - Write down the URL and the date you read it. You'll need both.
 
-If you want a defect to work on, the [good first issues](https://github.com/pacocartones/market-data-sanity-checker/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) come with their source already found.
+If you want a defect to work on, the [unassigned good first issues](https://github.com/pacocartones/market-data-sanity-checker/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee+label%3A%22good+first+issue%22) name the files to touch and the check to run.
 
 ## 1. Set up
 
@@ -21,7 +21,7 @@ pnpm install
 pnpm test && pnpm typecheck && pnpm lint
 ```
 
-All three should pass before you change anything. Node.js 22.12 or newer is required (see `engines` in `package.json`).
+All three should pass before you change anything. The Node.js and pnpm versions you need are in [CONTRIBUTING.md](../CONTRIBUTING.md#setup).
 
 ## 2. Write the fixture first
 
@@ -53,7 +53,7 @@ describe('VOLUME_NEGATIVE', () => {
     expect(findings).toHaveLength(2)
     expect(findings[0]!.where).toEqual({ date: '2024-01-02' })
     expect(findings[0]!.evidence).toEqual({ volume: -500 })
-    expect(findings[0]!.action).toBe('block')
+    expect(findings[0]!.action).toBe('block') // critical → block, set by actionForSeverity
   })
 })
 ```
@@ -65,6 +65,9 @@ Run `pnpm test` and confirm it fails because the rule doesn't exist yet.
 One file under `src/rules/<block>/`, named after the rule in kebab-case. Here it is [`src/rules/price/volume-negative.ts`](../src/rules/price/volume-negative.ts):
 
 ```ts
+import { actionForSeverity, type Finding } from '../../report/types'
+import type { Rule } from '../types'
+
 export const volumeNegative: Rule = {
   meta: {
     id: 'VOLUME_NEGATIVE',      // stable, SCREAMING_SNAKE_CASE, part of the public report
@@ -84,7 +87,7 @@ export const volumeNegative: Rule = {
       findings.push({
         rule: 'VOLUME_NEGATIVE',
         severity: context.config.severity,
-        action: 'block',
+        action: actionForSeverity(context.config.severity), // never a literal: see below
         dimension: 'validity',
         where: { date: bar.timestamp },
         explanation: `Volume is ${volume}, which is structurally impossible: … Hypothesis: … Block this bar and re-fetch it from the source.`,
@@ -101,6 +104,7 @@ The rules every rule follows:
 - **Pure and total.** No I/O, no mutation of the input, and never throw. Degenerate datasets (empty, one bar) return no findings.
 - **One finding per occurrence.** The engine collapses them into one report entry with a count, so don't group them yourself.
 - **Explain like a person.** State what was seen, the causal hypothesis and what to do: "Volume is −500 … a vendor sign error … re-fetch it", not "check failed".
+- **The action follows the severity.** Set `action: actionForSeverity(severity)` with the same severity the finding carries; don't write `'block'`, `'flag'` or `'review'` yourself. The engine sets every reported finding's action from its final severity (critical → block, warning → flag, info → review), and the helper makes a direct `check()` call return the same pair. If a case deliberately lowers or raises the severity, compute it once and pass it to both fields.
 - **No magic numbers.** A threshold goes in `defaultParams` (users can override it), and its value is justified by `references`.
 
 ## 5. Register it
@@ -117,7 +121,7 @@ export const registry: Rule[] = [
 ]
 ```
 
-[`tests/rule-references.test.ts`](../tests/rule-references.test.ts) checks that every rule in the catalog cites at least one http(s) reference. It also pins the catalog size: raise the expected count by one.
+[`tests/rule-references.test.ts`](../tests/rule-references.test.ts) checks that every rule in the catalog cites at least one http(s) reference. [`tests/robustness.test.ts`](../tests/robustness.test.ts) pins the number of single-source rules: raise it by one. [`tests/rule-actions.test.ts`](../tests/rule-actions.test.ts) runs every registered rule on cases that make it fire and checks that each finding's action matches its severity; add a case that makes your rule fire.
 
 ## 6. Golden report (real-case fixtures only)
 
@@ -127,7 +131,7 @@ Goldens are **never updated blindly**. If your rule changes another fixture's go
 
 ## 7. Document it
 
-- Add a row to the rule catalog in the [README](../README.md#rule-catalog): ID, severity and a one-line description.
+- Add a row to the rule catalog in the [README](../README.md#rule-catalog): ID, severity and a one-line description. Raise the rule counts too; [`tests/readme-catalog.test.ts`](../tests/readme-catalog.test.ts) names each place that has one.
 - If you added a real-case fixture, add it to [`docs/fixtures.md`](fixtures.md) with its source.
 
 ## 8. Changeset and pull request
@@ -137,6 +141,6 @@ pnpm test && pnpm typecheck && pnpm lint
 pnpm changeset   # "minor" for a new rule; describe it in one sentence
 ```
 
-Then open the pull request. The template has a short checklist, and it's the same contract as above. A maintainer replies within 24 hours.
+Then open the pull request. The template has a short checklist, and it's the same contract as above. Expect a reply within the response target in [CONTRIBUTING.md](../CONTRIBUTING.md#review).
 
 Using an AI assistant for any of this is fine; see [AI_POLICY.md](../AI_POLICY.md). The one thing to check by hand is the source. Open the reference yourself and make sure it says what the rule claims.

@@ -5,7 +5,18 @@
 # MDSC_CLI overrides the command (used by the repository's own tests).
 set -uo pipefail
 
-die() { echo "::error title=market-data-sanity-checker::$1"; exit 2; }
+# Render untrusted diagnostics as one JSON string. Also escape hashes: the
+# runner's legacy ##[command] syntax is recognized anywhere, even inside JSON.
+# JSON decoding still recovers the complete diagnostic without loss.
+encode_log_data() { jq -Rrs 'tojson | gsub("#"; "\\u0023")'; }
+
+die() {
+  local message
+  message=$(printf '%s' "$1" | encode_log_data)
+  message=${message//'%'/'%25'}
+  printf '::error title=market-data-sanity-checker::%s\n' "$message"
+  exit 2
+}
 
 file=${MDSC_FILE:-}
 [ -n "$file" ] || die "the 'file' input is required"
@@ -18,12 +29,14 @@ if [ -z "$version" ]; then
   version=$(jq -r '.version // empty' "$(dirname "$0")/../package.json" 2>/dev/null)
   [ -n "$version" ] || die "could not read the package version from the action's package.json"
 fi
-[[ $version =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || die "'version' must be a major, major.minor or exact version, got: $version"
+[[ $version =~ ^[0-9]+(\.[0-9]+(\.[0-9]+(-rc\.[0-9]+)?)?)?$ ]] || die "'version' must be a major, major.minor or exact version, got: $version"
 
 args=(check --file "$file" --format json)
-case ${MDSC_FAIL_ON:-} in
+# Any case, as the CLI takes it (tr, not ${var,,}: macOS runners ship bash 3.2).
+fail_on=$(printf '%s' "${MDSC_FAIL_ON:-}" | tr '[:upper:]' '[:lower:]')
+case $fail_on in
   '') ;; # mdsc's default gate: fail on critical findings
-  critical | warning | info) args+=(--fail-on "$MDSC_FAIL_ON") ;;
+  critical | warning | info) args+=(--fail-on "$fail_on") ;;
   *) die "'fail-on' must be critical, warning or info, got: $MDSC_FAIL_ON" ;;
 esac
 if [ -n "${MDSC_MIN_SCORE:-}" ]; then
@@ -32,6 +45,7 @@ if [ -n "${MDSC_MIN_SCORE:-}" ]; then
 fi
 [ -z "${MDSC_SYMBOL:-}" ] || args+=(--symbol "$MDSC_SYMBOL")
 [ -z "${MDSC_SOURCE:-}" ] || args+=(--source "$MDSC_SOURCE")
+[ -z "${MDSC_CURRENCY:-}" ] || args+=(--currency "$MDSC_CURRENCY")
 [ -z "${MDSC_HTML:-}" ] || args+=(--html "$MDSC_HTML")
 
 tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
@@ -48,19 +62,39 @@ else
   cli=(node "$prefix/node_modules/market-data-sanity-checker/dist/cli.js")
 fi
 
-report="$tmp/mdsc-report.json"
-"${cli[@]}" "${args[@]}" >"$report"
+# A private directory per run holds the report under a fixed name, so a job that
+# runs the Action twice keeps each step's report (and its `report` output) its
+# own. `mktemp -d` with only trailing Xs works with GNU and BSD mktemp and in Git
+# Bash on Windows.
+report_dir=$(mktemp -d "$tmp/mdsc-report-XXXXXXXX") || die "could not create a report directory in $tmp"
+report="$report_dir/report.json"
+diagnostics="$tmp/mdsc-diagnostics.log"
+"${cli[@]}" "${args[@]}" >"$report" 2>"$diagnostics"
 code=$?
 
-if ! jq -e '.sanity_score' "$report" >/dev/null 2>&1; then
+if [ -s "$diagnostics" ]; then
+  printf 'mdsc: CLI diagnostics: %s\n' "$(encode_log_data <"$diagnostics")" >&2
+fi
+rm -f "$diagnostics"
+
+# Read the report with the Node.js that runs mdsc, not jq: jq refuses valid JSON
+# that mdsc can write, such as a lone surrogate escape in a symbol or a source.
+# The report file stays as mdsc wrote it. Prints the score, the three counts and
+# the summary row, one per line; fails when the file holds no report.
+if ! read_report=$(node "$(dirname "$0")/read-report.mjs" "$report" "$file"); then
+  rm -f "$report"
+  rmdir "$report_dir" 2>/dev/null
   echo "::error title=market-data-sanity-checker::mdsc produced no report (exit $code)"
   exit $(( code == 0 ? 2 : code ))
 fi
 
-score=$(jq -r '.sanity_score' "$report")
-critical=$(jq -r '.summary.critical' "$report")
-warning=$(jq -r '.summary.warning' "$report")
-info=$(jq -r '.summary.info' "$report")
+{
+  IFS= read -r score
+  IFS= read -r critical
+  IFS= read -r warning
+  IFS= read -r info
+  IFS= read -r summary_row
+} <<<"$read_report"
 
 out=${GITHUB_OUTPUT:-/dev/null}
 {
@@ -79,7 +113,8 @@ summary=${GITHUB_STEP_SUMMARY:-/dev/null}
   echo
   echo "| File | Symbol | Score | Critical | Warning | Info |"
   echo "| --- | --- | --- | --- | --- | --- |"
-  jq -r --arg f "$file" '"| \($f | gsub("\\|"; "\\|")) | \(.symbol // "" | gsub("\\|"; "\\|")) | \(.sanity_score) | \(.summary.critical) | \(.summary.warning) | \(.summary.info) |"' "$report"
+  # Each text cell is made inert in read-report.mjs.
+  printf '%s\n' "$summary_row"
   echo
   echo "Full report: \`$report\` (JSON)."
 } >>"$summary"
